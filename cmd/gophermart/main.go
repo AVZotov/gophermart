@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/AVZotov/gophermart/internal/accrual"
 	"github.com/AVZotov/gophermart/internal/config"
 	"github.com/AVZotov/gophermart/internal/handler"
 	"github.com/AVZotov/gophermart/internal/logger"
@@ -72,6 +74,19 @@ func run(l logger.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	limiter := &accrual.RateLimiter{}
+	client := accrual.NewClient(cfg.AccrualSystemAddress, limiter)
+	pool := accrual.NewPool(store, client, l)
+
+	var poolWG sync.WaitGroup
+	poolWG.Add(1)
+	go func() {
+		defer poolWG.Done()
+		l.Info("starting accrual polling pool")
+		pool.Run(ctx)
+		l.Info("accrual polling pool stopped")
+	}()
+
 	serverErr := make(chan error, 1)
 	go func() {
 		l.Info("starting server", "address", cfg.RunAddress)
@@ -97,6 +112,8 @@ func run(l logger.Logger) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown server: %w", err)
 	}
+
+	poolWG.Wait()
 
 	l.Info("server stopped gracefully")
 	return nil

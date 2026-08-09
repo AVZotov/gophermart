@@ -9,6 +9,7 @@ import (
 
 	"github.com/AVZotov/gophermart/internal/domain"
 	"github.com/AVZotov/gophermart/internal/storage"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -17,6 +18,12 @@ import (
 )
 
 func setupStorage(t *testing.T) *storage.PostgresStorage {
+	t.Helper()
+	store, _ := setupStorageWithDSN(t)
+	return store
+}
+
+func setupStorageWithDSN(t *testing.T) (*storage.PostgresStorage, string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -50,7 +57,7 @@ func setupStorage(t *testing.T) *storage.PostgresStorage {
 	require.NoError(t, err)
 	t.Cleanup(store.Close)
 
-	return store
+	return store, dsn
 }
 
 func TestPostgresStorage_CreateUser_Success(t *testing.T) {
@@ -58,7 +65,7 @@ func TestPostgresStorage_CreateUser_Success(t *testing.T) {
 	ctx := context.Background()
 
 	user := &domain.User{Login: "alice", PasswordHash: "hash"}
-	id, err := store.CreateUser(ctx, user)
+	id, err := store.CreateUserWithBalance(ctx, user)
 
 	require.NoError(t, err)
 	require.Greater(t, id, int64(0))
@@ -68,10 +75,10 @@ func TestPostgresStorage_CreateUser_DuplicateLogin(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	_, err := store.CreateUser(ctx, &domain.User{Login: "bob", PasswordHash: "hash1"})
+	_, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "bob", PasswordHash: "hash1"})
 	require.NoError(t, err)
 
-	_, err = store.CreateUser(ctx, &domain.User{Login: "bob", PasswordHash: "hash2"})
+	_, err = store.CreateUserWithBalance(ctx, &domain.User{Login: "bob", PasswordHash: "hash2"})
 	require.ErrorIs(t, err, domain.ErrUserExists)
 }
 
@@ -89,7 +96,7 @@ func TestPostgresStorage_GetUserByLogin_Success(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	id, err := store.CreateUser(ctx, &domain.User{Login: "carol", PasswordHash: "hash"})
+	id, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "carol", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	user, err := store.GetUserByLogin(ctx, "carol")
@@ -104,7 +111,7 @@ func TestPostgresStorage_CreateOrder_Success(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	userID, err := store.CreateUser(ctx, &domain.User{Login: "dave", PasswordHash: "hash"})
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "dave", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	order, err := domain.NewOrder("79927398713")
@@ -119,7 +126,7 @@ func TestPostgresStorage_CreateOrder_AlreadyUploadedBySameUser(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	userID, err := store.CreateUser(ctx, &domain.User{Login: "erin", PasswordHash: "hash"})
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "erin", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	order, err := domain.NewOrder("79927398713")
@@ -136,9 +143,9 @@ func TestPostgresStorage_CreateOrder_OwnedByAnotherUser(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	userID1, err := store.CreateUser(ctx, &domain.User{Login: "frank", PasswordHash: "hash"})
+	userID1, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "frank", PasswordHash: "hash"})
 	require.NoError(t, err)
-	userID2, err := store.CreateUser(ctx, &domain.User{Login: "grace", PasswordHash: "hash"})
+	userID2, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "grace", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	order, err := domain.NewOrder("79927398713")
@@ -155,7 +162,7 @@ func TestPostgresStorage_GetOrdersByUserID_Success(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	userID, err := store.CreateUser(ctx, &domain.User{Login: "heidi", PasswordHash: "hash"})
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "heidi", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	order1, err := domain.NewOrder("79927398713")
@@ -179,7 +186,7 @@ func TestPostgresStorage_GetOrdersByUserID_Empty(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	userID, err := store.CreateUser(ctx, &domain.User{Login: "ivan", PasswordHash: "hash"})
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "ivan", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	orders, err := store.GetOrdersByUserID(ctx, userID)
@@ -198,9 +205,9 @@ func TestPostgresStorage_CreateOrder_ConcurrentRace(t *testing.T) {
 	store := setupStorage(t)
 	ctx := context.Background()
 
-	userID1, err := store.CreateUser(ctx, &domain.User{Login: "judy", PasswordHash: "hash"})
+	userID1, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "judy", PasswordHash: "hash"})
 	require.NoError(t, err)
-	userID2, err := store.CreateUser(ctx, &domain.User{Login: "karl", PasswordHash: "hash"})
+	userID2, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "karl", PasswordHash: "hash"})
 	require.NoError(t, err)
 
 	order, err := domain.NewOrder("79927398713")
@@ -233,4 +240,33 @@ func TestPostgresStorage_CreateOrder_ConcurrentRace(t *testing.T) {
 
 	require.Equal(t, 1, successes)
 	require.Equal(t, 1, conflicts)
+}
+
+// TestPostgresStorage_UpdateOrderResult_DoesNotDoubleCredit simulates a
+// duplicate/late polling job delivering a result for an order that has
+// already been finalized: UpdateOrderResult must be a no-op the second
+// time, not credit the balance again.
+func TestPostgresStorage_UpdateOrderResult_DoesNotDoubleCredit(t *testing.T) {
+	store, dsn := setupStorageWithDSN(t)
+	ctx := context.Background()
+
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "leo", PasswordHash: "hash"})
+	require.NoError(t, err)
+
+	order, err := domain.NewOrder("79927398713")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, order, userID))
+
+	accrual := int64(500)
+	require.NoError(t, store.UpdateOrderResult(ctx, order.Number, domain.OrderStatusProcessed, &accrual, userID))
+	require.NoError(t, store.UpdateOrderResult(ctx, order.Number, domain.OrderStatusProcessed, &accrual, userID))
+
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	var currentCents int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT current_cents FROM balances WHERE user_id = $1`, userID).Scan(&currentCents))
+
+	require.Equal(t, accrual, currentCents)
 }
