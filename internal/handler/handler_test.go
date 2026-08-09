@@ -10,6 +10,7 @@ import (
 	"github.com/AVZotov/gophermart/internal/auth"
 	"github.com/AVZotov/gophermart/internal/domain"
 	"github.com/AVZotov/gophermart/internal/service"
+	"github.com/AVZotov/gophermart/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +28,7 @@ type fakeStorage struct {
 	getOrdersByUserIDFunc func(ctx context.Context, userID int64) ([]*domain.Order, error)
 }
 
-func (f *fakeStorage) CreateUser(ctx context.Context, user *domain.User) (int64, error) {
+func (f *fakeStorage) CreateUserWithBalance(ctx context.Context, user *domain.User) (int64, error) {
 	return 0, nil
 }
 
@@ -41,6 +42,16 @@ func (f *fakeStorage) CreateOrder(ctx context.Context, order *domain.Order, user
 
 func (f *fakeStorage) GetOrdersByUserID(ctx context.Context, userID int64) ([]*domain.Order, error) {
 	return f.getOrdersByUserIDFunc(ctx, userID)
+}
+
+func (f *fakeStorage) UpdateOrderResult(
+	ctx context.Context, orderNumber string, status domain.OrderStatus, accrualCents *int64, userID int64,
+) error {
+	panic("not implemented")
+}
+
+func (f *fakeStorage) GetPendingOrders(ctx context.Context) ([]storage.PendingOrder, error) {
+	panic("not implemented")
 }
 
 func (f *fakeStorage) Close() {}

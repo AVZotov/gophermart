@@ -37,18 +37,34 @@ func (s *PostgresStorage) Close() {
 	s.pool.Close()
 }
 
-// CreateUser inserts user (login and password hash) and returns its
+// CreateUserWithBalance inserts user (login and password hash) and returns its
 // generated ID. It returns domain.ErrUserExists if the login already exists
 // (unique constraint violation, pgerrcode 23505).
-func (s *PostgresStorage) CreateUser(ctx context.Context, user *domain.User) (int64, error) {
-	query := `INSERT INTO users (login, password_hash) VALUES ($1, $2) RETURNING id`
-	row := s.pool.QueryRow(ctx, query, user.Login, user.PasswordHash)
+// It creates initial record in balance table. Both operations performed in one transaction
+func (s *PostgresStorage) CreateUserWithBalance(ctx context.Context, user *domain.User) (int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	userQuery := `INSERT INTO users (login, password_hash) VALUES ($1, $2) RETURNING id`
+	row := tx.QueryRow(ctx, userQuery, user.Login, user.PasswordHash)
 
 	var id int64
 	if err := row.Scan(&id); err != nil {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
 			return 0, domain.ErrUserExists
 		}
+		return 0, err
+	}
+
+	balanceQuery := `INSERT INTO balances (user_id) VALUES ($1)`
+	if _, err := tx.Exec(ctx, balanceQuery, id); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -71,8 +87,7 @@ func (s *PostgresStorage) GetUserByLogin(ctx context.Context, login string) (*do
 }
 
 // CreateOrder inserts order for userID, relying on the unique constraint on
-// order_number to detect duplicates atomically (no separate existence
-// check, avoiding a TOCTOU race). On a unique violation (pgerrcode 23505)
+// order_number to detect duplicates atomically. On a unique violation (pgerrcode 23505)
 // it looks up the existing owner to distinguish domain.ErrOrderAlreadyUploaded
 // (same user) from domain.ErrOrderOwnedByAnotherUser (different user).
 func (s *PostgresStorage) CreateOrder(ctx context.Context, order *domain.Order, userID int64) error {
@@ -124,6 +139,60 @@ func (s *PostgresStorage) GetOrdersByUserID(ctx context.Context, userID int64) (
 			return nil, err
 		}
 		orders = append(orders, &o)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return orders, nil
+}
+
+func (s *PostgresStorage) UpdateOrderResult(
+	ctx context.Context, orderNumber string, status domain.OrderStatus, accrualCents *int64, userID int64,
+) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	updateQuery := `UPDATE orders SET status = $1, accrual_cents = $2
+		WHERE order_number = $3 AND status IN ('NEW', 'PROCESSING')`
+	tag, err := tx.Exec(ctx, updateQuery, status, accrualCents, orderNumber)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return tx.Commit(ctx)
+	}
+
+	if status == domain.OrderStatusProcessed && accrualCents != nil && *accrualCents > 0 {
+		creditQuery := `UPDATE balances SET current_cents = current_cents + $1 WHERE user_id = $2`
+		if _, err := tx.Exec(ctx, creditQuery, *accrualCents, userID); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (s *PostgresStorage) GetPendingOrders(ctx context.Context) ([]PendingOrder, error) {
+	query := `SELECT order_number, user_id FROM orders WHERE status IN ('NEW', 'PROCESSING')`
+
+	rows, err := s.pool.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var orders []PendingOrder
+	for rows.Next() {
+		var o PendingOrder
+		if err := rows.Scan(&o.Number, &o.UserID); err != nil {
+			return nil, err
+		}
+		orders = append(orders, o)
 	}
 
 	if err := rows.Err(); err != nil {

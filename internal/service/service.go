@@ -26,8 +26,8 @@ func NewService(store storage.Storage, secret []byte) *Service {
 	}
 }
 
-// Register hashes rawPassword, creates a new user with the given login, and
-// returns a signed JWT for the new user. It returns domain.ErrUserExists if
+// Register hashes rawPassword, creates a new user with the given login, creates empty balance table
+// and returns a signed JWT for the new user. It returns domain.ErrUserExists if
 // login is already taken.
 func (s *Service) Register(ctx context.Context, login, rawPassword string) (string, error) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(rawPassword), bcrypt.DefaultCost)
@@ -37,11 +37,11 @@ func (s *Service) Register(ctx context.Context, login, rawPassword string) (stri
 		}
 		return "", err
 	}
-	user := domain.User{
+	user := &domain.User{
 		Login:        login,
 		PasswordHash: string(hash),
 	}
-	id, err := s.store.CreateUser(ctx, &user)
+	id, err := s.store.CreateUserWithBalance(ctx, user)
 	if err != nil {
 		return "", err
 	}
