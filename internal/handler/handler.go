@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -33,6 +34,22 @@ type orderResponse struct {
 	Status     string    `json:"status"`
 	Accrual    *float64  `json:"accrual,omitempty"`
 	UploadedAt time.Time `json:"uploaded_at"`
+}
+
+type balanceResponse struct {
+	Current   float64 `json:"current"`
+	Withdrawn float64 `json:"withdrawn"`
+}
+
+type withdrawRequest struct {
+	Order string  `json:"order"`
+	Sum   float64 `json:"sum"`
+}
+
+type withdrawalResponse struct {
+	Order       string    `json:"order"`
+	Sum         float64   `json:"sum"`
+	ProcessedAt time.Time `json:"processed_at"`
 }
 
 // centsToAccrual converts a nullable cents amount (exact integer arithmetic
@@ -208,6 +225,92 @@ func (h *Handler) getOrders(w http.ResponseWriter, r *http.Request) {
 				Status:     string(o.Status),
 				Accrual:    centsToAccrual(o.AccrualCents),
 				UploadedAt: o.UploadedAt,
+			},
+		)
+	}
+
+	h.writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) getBalance(w http.ResponseWriter, r *http.Request) {
+	userID, ok := h.userID(w, r)
+	if !ok {
+		return
+	}
+
+	currentCents, withdrawnCents, err := h.svc.GetBalance(r.Context(), userID)
+	if err != nil {
+		h.logger.Error("get balance failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	h.writeJSON(
+		w, http.StatusOK, balanceResponse{
+			Current:   float64(currentCents) / 100,
+			Withdrawn: float64(withdrawnCents) / 100,
+		},
+	)
+}
+
+func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request) {
+	userID, ok := h.userID(w, r)
+	if !ok {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	var req withdrawRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.Sum <= 0 {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	sumCents := int64(math.Round(req.Sum * 100))
+
+	err := h.svc.Withdraw(r.Context(), userID, req.Order, sumCents)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusOK)
+	case errors.Is(err, domain.ErrInvalidOrderID):
+		http.Error(w, "invalid order number", http.StatusUnprocessableEntity)
+	case errors.Is(err, domain.ErrInsufficientFunds):
+		http.Error(w, "insufficient funds", http.StatusPaymentRequired)
+	default:
+		h.logger.Error("withdraw failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
+}
+
+func (h *Handler) getWithdrawals(w http.ResponseWriter, r *http.Request) {
+	userID, ok := h.userID(w, r)
+	if !ok {
+		return
+	}
+
+	withdrawals, err := h.svc.GetWithdrawals(r.Context(), userID)
+	if err != nil {
+		h.logger.Error("get withdrawals failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	if len(withdrawals) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	resp := make([]withdrawalResponse, 0, len(withdrawals))
+	for _, wd := range withdrawals {
+		resp = append(
+			resp, withdrawalResponse{
+				Order:       wd.OrderNumber,
+				Sum:         float64(wd.SumCents) / 100,
+				ProcessedAt: wd.ProcessedAt,
 			},
 		)
 	}

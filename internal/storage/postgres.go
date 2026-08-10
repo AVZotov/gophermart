@@ -201,3 +201,67 @@ func (s *PostgresStorage) GetPendingOrders(ctx context.Context) ([]PendingOrder,
 
 	return orders, nil
 }
+
+// GetBalance fetches the balance for userID. balances are created
+// alongside the user (see CreateUserWithBalance), so a missing row here
+// means something is wrong with the data, not a valid "user has no
+// balance" case — any error is surfaced to the caller as-is (maps to 500).
+func (s *PostgresStorage) GetBalance(ctx context.Context, userID int64) (*Balance, error) {
+	query := `SELECT current_cents, withdrawn_cents FROM balances WHERE user_id = $1`
+	row := s.pool.QueryRow(ctx, query, userID)
+	var balance Balance
+	if err := row.Scan(&balance.CurrentCents, &balance.WithdrawnCents); err != nil {
+		return nil, err
+	}
+	return &balance, nil
+}
+
+// Debit atomically deducts sumCents from userID's balance and records the
+// withdrawal, in a single transaction. It returns domain.ErrInsufficientFunds
+// if the balance is too low (condition checked atomically via the UPDATE,
+// not a separate pre-check).
+func (s *PostgresStorage) Debit(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	debitQuery := `UPDATE balances SET current_cents = current_cents - $1, withdrawn_cents = withdrawn_cents + $1 WHERE user_id = $2 AND current_cents >= $1`
+	tag, err := tx.Exec(ctx, debitQuery, sumCents, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrInsufficientFunds
+	}
+
+	insertQuery := `INSERT INTO withdrawals (user_id, order_number, sum_cents) VALUES ($1, $2, $3)`
+	if _, err := tx.Exec(ctx, insertQuery, userID, orderNumber, sumCents); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (s *PostgresStorage) GetWithdrawals(ctx context.Context, userID int64) ([]Withdrawal, error) {
+	query := `SELECT order_number, sum_cents, processed_at FROM withdrawals WHERE user_id = $1 ORDER BY processed_at DESC`
+	rows, err := s.pool.Query(ctx, query, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var withdrawals []Withdrawal
+	for rows.Next() {
+		var o Withdrawal
+		if err := rows.Scan(&o.OrderNumber, &o.SumCents, &o.ProcessedAt); err != nil {
+			return nil, err
+		}
+		withdrawals = append(withdrawals, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return withdrawals, nil
+}

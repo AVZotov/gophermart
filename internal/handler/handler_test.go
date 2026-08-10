@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AVZotov/gophermart/internal/auth"
 	"github.com/AVZotov/gophermart/internal/domain"
@@ -26,6 +27,21 @@ func (noopLogger) Sync() error                           { return nil }
 type fakeStorage struct {
 	createOrderFunc       func(ctx context.Context, order *domain.Order, userID int64) error
 	getOrdersByUserIDFunc func(ctx context.Context, userID int64) ([]*domain.Order, error)
+	getBalanceFunc        func(ctx context.Context, userID int64) (*storage.Balance, error)
+	debitFunc             func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error
+	getWithdrawalsFunc    func(ctx context.Context, userID int64) ([]storage.Withdrawal, error)
+}
+
+func (f *fakeStorage) GetBalance(ctx context.Context, userID int64) (*storage.Balance, error) {
+	return f.getBalanceFunc(ctx, userID)
+}
+
+func (f *fakeStorage) Debit(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+	return f.debitFunc(ctx, userID, orderNumber, sumCents)
+}
+
+func (f *fakeStorage) GetWithdrawals(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+	return f.getWithdrawalsFunc(ctx, userID)
 }
 
 func (f *fakeStorage) CreateUserWithBalance(ctx context.Context, user *domain.User) (int64, error) {
@@ -204,4 +220,179 @@ func TestHandler_GetOrders_MissingUserID(t *testing.T) {
 	h.getOrders(rec, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestHandler_Withdraw_NonPositiveSum(t *testing.T) {
+	for _, sum := range []string{"0", "-10"} {
+		store := &fakeStorage{
+			debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+				t.Fatal("storage should not be called for a non-positive sum")
+				return nil
+			},
+		}
+		h := newTestHandler(store)
+
+		req := httptest.NewRequest(
+			http.MethodPost, "/api/user/balance/withdraw",
+			strings.NewReader(`{"order":"79927398713","sum":`+sum+`}`),
+		)
+		req = withUserID(req, 1)
+		rec := httptest.NewRecorder()
+
+		h.withdraw(rec, req)
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestHandler_Withdraw_Success(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			return nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/balance/withdraw",
+		strings.NewReader(`{"order":"79927398713","sum":123.45}`),
+	)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.withdraw(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHandler_Withdraw_InvalidOrderID(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			return domain.ErrInvalidOrderID
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/balance/withdraw",
+		strings.NewReader(`{"order":"12345678900","sum":10}`),
+	)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.withdraw(rec, req)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+}
+
+func TestHandler_Withdraw_InsufficientFunds(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			return domain.ErrInsufficientFunds
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/balance/withdraw",
+		strings.NewReader(`{"order":"79927398713","sum":10}`),
+	)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.withdraw(rec, req)
+
+	assert.Equal(t, http.StatusPaymentRequired, rec.Code)
+}
+
+func TestHandler_Withdraw_MalformedJSON(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			t.Fatal("storage should not be called for a malformed body")
+			return nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/balance/withdraw", strings.NewReader(`{"order":`),
+	)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.withdraw(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandler_GetBalance_ConversionCorrect(t *testing.T) {
+	store := &fakeStorage{
+		getBalanceFunc: func(ctx context.Context, userID int64) (*storage.Balance, error) {
+			return &storage.Balance{CurrentCents: 12345, WithdrawnCents: 0}, nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/balance", nil)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.getBalance(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"current":123.45,"withdrawn":0}`, rec.Body.String())
+}
+
+func TestHandler_GetBalance_MissingUserID(t *testing.T) {
+	store := &fakeStorage{}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/balance", nil)
+	rec := httptest.NewRecorder()
+
+	h.getBalance(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestHandler_GetWithdrawals_Empty(t *testing.T) {
+	store := &fakeStorage{
+		getWithdrawalsFunc: func(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+			return nil, nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/withdrawals", nil)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.getWithdrawals(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+func TestHandler_GetWithdrawals_NonEmpty(t *testing.T) {
+	processedAt := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	store := &fakeStorage{
+		getWithdrawalsFunc: func(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+			return []storage.Withdrawal{
+				{OrderNumber: "79927398713", SumCents: 5000, ProcessedAt: processedAt},
+			}, nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/withdrawals", nil)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.getWithdrawals(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(
+		t,
+		`[{"order":"79927398713","sum":50,"processed_at":"2026-01-02T15:04:05Z"}]`,
+		rec.Body.String(),
+	)
 }

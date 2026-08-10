@@ -23,4 +23,6 @@ var (
 	// ErrOrderAlreadyUploaded is returned when the same user re-uploads an order
 	// number they already own; not a failure, the handler maps this to 200.
 	ErrOrderAlreadyUploaded = errors.New("order already uploaded")
+	// ErrInsufficientFunds is returned if balance is lower than funds required
+	ErrInsufficientFunds = errors.New("insufficient funds")
 )

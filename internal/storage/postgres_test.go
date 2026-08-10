@@ -270,3 +270,114 @@ func TestPostgresStorage_UpdateOrderResult_DoesNotDoubleCredit(t *testing.T) {
 
 	require.Equal(t, accrual, currentCents)
 }
+
+func TestPostgresStorage_Debit_Success(t *testing.T) {
+	store := setupStorage(t)
+	ctx := context.Background()
+
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "mallory", PasswordHash: "hash"})
+	require.NoError(t, err)
+
+	order, err := domain.NewOrder("79927398713")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, order, userID))
+
+	accrual := int64(1000)
+	require.NoError(t, store.UpdateOrderResult(ctx, order.Number, domain.OrderStatusProcessed, &accrual, userID))
+
+	err = store.Debit(ctx, userID, order.Number, 400)
+	require.NoError(t, err)
+
+	balance, err := store.GetBalance(ctx, userID)
+	require.NoError(t, err)
+	require.Equal(t, int64(600), balance.CurrentCents)
+	require.Equal(t, int64(400), balance.WithdrawnCents)
+
+	withdrawals, err := store.GetWithdrawals(ctx, userID)
+	require.NoError(t, err)
+	require.Len(t, withdrawals, 1)
+	require.Equal(t, order.Number, withdrawals[0].OrderNumber)
+	require.Equal(t, int64(400), withdrawals[0].SumCents)
+}
+
+func TestPostgresStorage_Debit_InsufficientFunds(t *testing.T) {
+	store := setupStorage(t)
+	ctx := context.Background()
+
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "niaj", PasswordHash: "hash"})
+	require.NoError(t, err)
+
+	order, err := domain.NewOrder("79927398713")
+	require.NoError(t, err)
+
+	err = store.Debit(ctx, userID, order.Number, 100)
+	require.ErrorIs(t, err, domain.ErrInsufficientFunds)
+
+	balance, err := store.GetBalance(ctx, userID)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), balance.CurrentCents)
+	require.Equal(t, int64(0), balance.WithdrawnCents)
+
+	withdrawals, err := store.GetWithdrawals(ctx, userID)
+	require.NoError(t, err)
+	require.Empty(t, withdrawals)
+}
+
+// TestPostgresStorage_Debit_ConcurrentRace fires two concurrent withdrawals
+// of the same amount against a balance that covers exactly one of them,
+// verifying that the atomic conditional UPDATE in Debit (not any
+// application-level locking) arbitrates the race: exactly one caller must
+// succeed and the other must observe domain.ErrInsufficientFunds, with the
+// final balance left in a fully-consistent (not double-debited, not
+// partial) state. Run with -race to also confirm there is no data race in
+// the storage implementation itself.
+func TestPostgresStorage_Debit_ConcurrentRace(t *testing.T) {
+	store := setupStorage(t)
+	ctx := context.Background()
+
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "olivia", PasswordHash: "hash"})
+	require.NoError(t, err)
+
+	order, err := domain.NewOrder("79927398713")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, order, userID))
+
+	accrual := int64(100)
+	require.NoError(t, store.UpdateOrderResult(ctx, order.Number, domain.OrderStatusProcessed, &accrual, userID))
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = store.Debit(ctx, userID, order.Number, 100)
+		}(i)
+	}
+	wg.Wait()
+
+	successes, insufficientFunds := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, domain.ErrInsufficientFunds):
+			insufficientFunds++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	require.Equal(t, 1, successes)
+	require.Equal(t, 1, insufficientFunds)
+
+	balance, err := store.GetBalance(ctx, userID)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), balance.CurrentCents)
+	require.Equal(t, int64(100), balance.WithdrawnCents)
+
+	withdrawals, err := store.GetWithdrawals(ctx, userID)
+	require.NoError(t, err)
+	require.Len(t, withdrawals, 1)
+}
