@@ -91,3 +91,31 @@ func (s *Service) UploadOrder(ctx context.Context, userID int64, orderNumber str
 func (s *Service) GetOrders(ctx context.Context, userID int64) ([]*domain.Order, error) {
 	return s.store.GetOrdersByUserID(ctx, userID)
 }
+
+// GetBalance returns balance of user by user id.
+func (s *Service) GetBalance(ctx context.Context, userID int64) (currentCents, withdrawnCents int64, err error) {
+	balance, err := s.store.GetBalance(ctx, userID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return balance.CurrentCents, balance.WithdrawnCents, nil
+}
+
+// Withdraw validates orderNumber (Luhn, via domain.NewOrder — reusing the
+// same check as order upload, per the spec) and atomically debits sumCents
+// from userID's balance. It returns domain.ErrInvalidOrderID if the order
+// number fails validation, or domain.ErrInsufficientFunds if the balance
+// is too low. sumCents is expected to already be converted from the
+// request's rubles to cents by the caller (handler).
+func (s *Service) Withdraw(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+	if _, err := domain.NewOrder(orderNumber); err != nil {
+		return err
+	}
+	return s.store.Debit(ctx, userID, orderNumber, sumCents)
+}
+
+// GetWithdrawals returns all withdrawals made by userID, ordered newest
+// first (delegated to storage; no additional logic needed here).
+func (s *Service) GetWithdrawals(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+	return s.store.GetWithdrawals(ctx, userID)
+}

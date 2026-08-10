@@ -16,6 +16,21 @@ type fakeStorage struct {
 	getUserByLoginFunc    func(ctx context.Context, login string) (*domain.User, error)
 	createOrderFunc       func(ctx context.Context, order *domain.Order, userID int64) error
 	getOrdersByUserIDFunc func(ctx context.Context, userID int64) ([]*domain.Order, error)
+	getBalanceFunc        func(ctx context.Context, userID int64) (*storage.Balance, error)
+	debitFunc             func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error
+	getWithdrawalsFunc    func(ctx context.Context, userID int64) ([]storage.Withdrawal, error)
+}
+
+func (f *fakeStorage) GetBalance(ctx context.Context, userID int64) (*storage.Balance, error) {
+	return f.getBalanceFunc(ctx, userID)
+}
+
+func (f *fakeStorage) Debit(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+	return f.debitFunc(ctx, userID, orderNumber, sumCents)
+}
+
+func (f *fakeStorage) GetWithdrawals(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+	return f.getWithdrawalsFunc(ctx, userID)
 }
 
 func (f *fakeStorage) CreateUserWithBalance(ctx context.Context, user *domain.User) (int64, error) {
@@ -212,4 +227,108 @@ func TestService_GetOrders_StorageError(t *testing.T) {
 
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Nil(t, orders)
+}
+
+func TestService_Withdraw_Success(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			assert.Equal(t, int64(1), userID)
+			assert.Equal(t, "79927398713", orderNumber)
+			assert.Equal(t, int64(12345), sumCents)
+			return nil
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	err := svc.Withdraw(context.Background(), 1, "79927398713", 12345)
+
+	require.NoError(t, err)
+}
+
+func TestService_Withdraw_InvalidOrderNumber(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			t.Fatal("storage should not be called for an invalid order number")
+			return nil
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	err := svc.Withdraw(context.Background(), 1, "12345678900", 100)
+
+	require.ErrorIs(t, err, domain.ErrInvalidOrderID)
+}
+
+func TestService_Withdraw_InsufficientFunds(t *testing.T) {
+	store := &fakeStorage{
+		debitFunc: func(ctx context.Context, userID int64, orderNumber string, sumCents int64) error {
+			return domain.ErrInsufficientFunds
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	err := svc.Withdraw(context.Background(), 1, "79927398713", 100)
+
+	require.ErrorIs(t, err, domain.ErrInsufficientFunds)
+}
+
+func TestService_GetBalance_Success(t *testing.T) {
+	store := &fakeStorage{
+		getBalanceFunc: func(ctx context.Context, userID int64) (*storage.Balance, error) {
+			assert.Equal(t, int64(1), userID)
+			return &storage.Balance{CurrentCents: 12345, WithdrawnCents: 678}, nil
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	current, withdrawn, err := svc.GetBalance(context.Background(), 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(12345), current)
+	assert.Equal(t, int64(678), withdrawn)
+}
+
+func TestService_GetBalance_StorageError(t *testing.T) {
+	store := &fakeStorage{
+		getBalanceFunc: func(ctx context.Context, userID int64) (*storage.Balance, error) {
+			return nil, assert.AnError
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	current, withdrawn, err := svc.GetBalance(context.Background(), 1)
+
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Zero(t, current)
+	assert.Zero(t, withdrawn)
+}
+
+func TestService_GetWithdrawals_Success(t *testing.T) {
+	want := []storage.Withdrawal{{OrderNumber: "79927398713", SumCents: 500}}
+	store := &fakeStorage{
+		getWithdrawalsFunc: func(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+			assert.Equal(t, int64(1), userID)
+			return want, nil
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	withdrawals, err := svc.GetWithdrawals(context.Background(), 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, want, withdrawals)
+}
+
+func TestService_GetWithdrawals_StorageError(t *testing.T) {
+	store := &fakeStorage{
+		getWithdrawalsFunc: func(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+			return nil, assert.AnError
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	withdrawals, err := svc.GetWithdrawals(context.Background(), 1)
+
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Nil(t, withdrawals)
 }

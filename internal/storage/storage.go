@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"time"
 
 	"github.com/AVZotov/gophermart/internal/domain"
 )
@@ -9,6 +10,17 @@ import (
 type PendingOrder struct {
 	Number string
 	UserID int64
+}
+
+type Balance struct {
+	CurrentCents   int64
+	WithdrawnCents int64
+}
+
+type Withdrawal struct {
+	OrderNumber string
+	SumCents    int64
+	ProcessedAt time.Time
 }
 
 // Storage is the persistence interface required by the service layer. It
@@ -36,4 +48,14 @@ type Storage interface {
 	GetPendingOrders(ctx context.Context) ([]PendingOrder, error)
 	// Close releases any resources held by the implementation.
 	Close()
+	// GetBalance fetches the current balance for userID.
+	GetBalance(ctx context.Context, userID int64) (*Balance, error)
+	// Debit atomically deducts sumCents from userID's balance and records the
+	// withdrawal, in a single transaction. It returns domain.ErrInsufficientFunds
+	// if the balance is too low (condition checked atomically via the UPDATE,
+	// not a separate pre-check).
+	Debit(ctx context.Context, userID int64, orderNumber string, sumCents int64) error
+	// GetWithdrawals fetches all withdrawals made by userID, ordered by
+	// processing time descending.
+	GetWithdrawals(ctx context.Context, userID int64) ([]Withdrawal, error)
 }
