@@ -96,6 +96,7 @@ func (p *Pool) process(ctx context.Context, job storage.PendingOrder) {
 	result, err := p.client.GetOrderStatus(ctx, job.Number)
 	if err != nil {
 		if errors.Is(err, ErrRateLimited) {
+			p.logger.Warn("accrual rate limited, pausing", "order", job.Number)
 			return
 		}
 		p.logger.Error("get order status failed", "order", job.Number, "err", err)
@@ -113,7 +114,10 @@ func (p *Pool) process(ctx context.Context, job storage.PendingOrder) {
 
 	if err := p.store.UpdateOrderResult(ctx, job.Number, status, accrualCents, job.UserID); err != nil {
 		p.logger.Error("update order result failed", "order", job.Number, "err", err)
+		return
 	}
+
+	p.logger.Info("order status updated", "order", job.Number, "status", status, "accrual_cents", accrualCents)
 }
 
 func mapAccrualResult(r *orderResponse) (domain.OrderStatus, *int64) {

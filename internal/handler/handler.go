@@ -149,6 +149,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrInvalidCredentials):
+			h.logger.Warn("login failed: invalid credentials", "login", req.Login)
 			http.Error(w, "invalid login or password", http.StatusUnauthorized)
 		default:
 			h.logger.Error("login failed", "err", err)
@@ -186,6 +187,7 @@ func (h *Handler) uploadOrder(w http.ResponseWriter, r *http.Request) {
 	err = h.svc.UploadOrder(r.Context(), userID, orderNumber)
 	switch {
 	case err == nil:
+		h.logger.Info("order accepted", "order", orderNumber, "user", userID)
 		w.WriteHeader(http.StatusAccepted)
 	case errors.Is(err, domain.ErrOrderAlreadyUploaded):
 		w.WriteHeader(http.StatusOK)
@@ -275,10 +277,12 @@ func (h *Handler) withdraw(w http.ResponseWriter, r *http.Request) {
 	err := h.svc.Withdraw(r.Context(), userID, req.Order, sumCents)
 	switch {
 	case err == nil:
+		h.logger.Info("withdrawal processed", "order", req.Order, "sum", req.Sum, "user", userID)
 		w.WriteHeader(http.StatusOK)
 	case errors.Is(err, domain.ErrInvalidOrderID):
 		http.Error(w, "invalid order number", http.StatusUnprocessableEntity)
 	case errors.Is(err, domain.ErrInsufficientFunds):
+		h.logger.Warn("withdrawal rejected: insufficient funds", "order", req.Order, "sum", req.Sum, "user", userID)
 		http.Error(w, "insufficient funds", http.StatusPaymentRequired)
 	default:
 		h.logger.Error("withdraw failed", "err", err)

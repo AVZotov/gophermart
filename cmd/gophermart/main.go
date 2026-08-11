@@ -33,6 +33,9 @@ func main() {
 
 	if err := run(appLogger); err != nil {
 		appLogger.Error("fatal error", "err", err)
+		if syncErr := appLogger.Sync(); syncErr != nil {
+			log.Printf("logger sync: %v", syncErr)
+		}
 		os.Exit(1)
 	}
 }
@@ -102,6 +105,8 @@ func run(l logger.Logger) error {
 		l.Info("shutdown signal received")
 	case err := <-serverErr:
 		if err != nil {
+			stop()
+			poolWG.Wait()
 			return err
 		}
 	}
@@ -109,11 +114,12 @@ func run(l logger.Logger) error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown server: %w", err)
-	}
-
+	shutdownErr := srv.Shutdown(shutdownCtx)
 	poolWG.Wait()
+
+	if shutdownErr != nil {
+		return fmt.Errorf("shutdown server: %w", shutdownErr)
+	}
 
 	l.Info("server stopped gracefully")
 	return nil
