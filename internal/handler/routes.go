@@ -12,17 +12,18 @@ import (
 func NewRouter(h *Handler, l logger.Logger, secret []byte) *chi.Mux {
 	mux := chi.NewMux()
 	mux.Use(middleware.LoggingMiddleware(l))
-	register(mux, h, secret)
+	mux.Use(middleware.CompressMiddleware())
+	register(mux, h, l, secret)
 	return mux
 }
 
-func register(mux *chi.Mux, h *Handler, secret []byte) {
+func register(mux *chi.Mux, h *Handler, l logger.Logger, secret []byte) {
 	mux.Post("/api/user/register", h.register)
 	mux.Post("/api/user/login", h.login)
 
 	mux.Group(
 		func(mux chi.Router) {
-			mux.Use(auth.AuthMiddleware(secret))
+			mux.Use(auth.AuthMiddleware(secret, l))
 			mux.Post("/api/user/orders", h.uploadOrder)
 			mux.Get("/api/user/orders", h.getOrders)
 			mux.Get("/api/user/balance", h.getBalance)
