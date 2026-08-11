@@ -102,11 +102,11 @@ type fakeLogger struct {
 	calls []logCall
 }
 
-func (f *fakeLogger) Debug(msg string, args ...interface{}) { f.record("debug", msg) }
-func (f *fakeLogger) Info(msg string, args ...interface{})  { f.record("info", msg) }
-func (f *fakeLogger) Warn(msg string, args ...interface{})  { f.record("warn", msg) }
-func (f *fakeLogger) Error(msg string, args ...interface{}) { f.record("error", msg) }
-func (f *fakeLogger) Sync() error                           { return nil }
+func (f *fakeLogger) Debug(msg string, args ...any) { f.record("debug", msg) }
+func (f *fakeLogger) Info(msg string, args ...any)  { f.record("info", msg) }
+func (f *fakeLogger) Warn(msg string, args ...any)  { f.record("warn", msg) }
+func (f *fakeLogger) Error(msg string, args ...any) { f.record("error", msg) }
+func (f *fakeLogger) Sync() error                   { return nil }
 
 func (f *fakeLogger) record(level, msg string) {
 	f.mu.Lock()
@@ -255,6 +255,59 @@ func TestPool_Process_OtherError(t *testing.T) {
 	p.process(context.Background(), storage.PendingOrder{Number: "12345", UserID: 1})
 
 	assert.Empty(t, store.calls())
+	assert.NotEmpty(t, log.errorCalls())
+}
+
+// TestPool_Produce_DeliversPendingOrders waits out one real pollInterval
+// tick to verify produce actually queries the store and forwards results
+// onto the jobs channel — not just that it respects cancellation.
+func TestPool_Produce_DeliversPendingOrders(t *testing.T) {
+	order := storage.PendingOrder{Number: "12345", UserID: 1}
+	store := &fakePoolStorage{
+		getPendingOrders: func(ctx context.Context) ([]storage.PendingOrder, error) {
+			return []storage.PendingOrder{order}, nil
+		},
+	}
+	p := NewPool(store, &fakeAccrualClient{}, &fakeLogger{})
+
+	ctx := t.Context()
+	jobs := make(chan storage.PendingOrder, 1)
+	go p.produce(ctx, jobs)
+
+	select {
+	case got := <-jobs:
+		assert.Equal(t, order, got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected a pending order on jobs channel within one poll interval")
+	}
+}
+
+// TestPool_Produce_ContinuesAfterGetPendingOrdersError verifies a failed
+// poll is logged and does not stop the producer loop.
+func TestPool_Produce_ContinuesAfterGetPendingOrdersError(t *testing.T) {
+	store := &fakePoolStorage{
+		getPendingOrders: func(ctx context.Context) ([]storage.PendingOrder, error) {
+			return nil, errors.New("db down")
+		},
+	}
+	log := &fakeLogger{}
+	p := NewPool(store, &fakeAccrualClient{}, log)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	jobs := make(chan storage.PendingOrder, 1)
+
+	done := make(chan struct{})
+	go func() {
+		p.produce(ctx, jobs)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("produce did not return after context timeout")
+	}
 	assert.NotEmpty(t, log.errorCalls())
 }
 

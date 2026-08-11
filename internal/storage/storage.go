@@ -7,16 +7,19 @@ import (
 	"github.com/AVZotov/gophermart/internal/domain"
 )
 
+// PendingOrder identifies an order awaiting a final accrual result.
 type PendingOrder struct {
 	Number string
 	UserID int64
 }
 
+// Balance holds a user's current and withdrawn point totals, in cents.
 type Balance struct {
 	CurrentCents   int64
 	WithdrawnCents int64
 }
 
+// Withdrawal is a single point withdrawal record.
 type Withdrawal struct {
 	OrderNumber string
 	SumCents    int64
@@ -40,6 +43,8 @@ type Storage interface {
 	// GetOrdersByUserID fetches all orders uploaded by userID, ordered by
 	// upload time descending.
 	GetOrdersByUserID(ctx context.Context, userID int64) ([]*domain.Order, error)
+	// UpdateOrderResult sets the final status (and accrual amount, if any)
+	// for orderNumber belonging to userID.
 	UpdateOrderResult(
 		ctx context.Context, orderNumber string, status domain.OrderStatus, accrualCents *int64, userID int64,
 	) error

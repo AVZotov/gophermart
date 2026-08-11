@@ -14,17 +14,20 @@ import (
 	"github.com/AVZotov/gophermart/internal/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type noopLogger struct{}
 
-func (noopLogger) Debug(msg string, args ...interface{}) {}
-func (noopLogger) Info(msg string, args ...interface{})  {}
-func (noopLogger) Warn(msg string, args ...interface{})  {}
-func (noopLogger) Error(msg string, args ...interface{}) {}
-func (noopLogger) Sync() error                           { return nil }
+func (noopLogger) Debug(msg string, args ...any) {}
+func (noopLogger) Info(msg string, args ...any)  {}
+func (noopLogger) Warn(msg string, args ...any)  {}
+func (noopLogger) Error(msg string, args ...any) {}
+func (noopLogger) Sync() error                   { return nil }
 
 type fakeStorage struct {
+	createUserFunc        func(ctx context.Context, user *domain.User) (int64, error)
+	getUserByLoginFunc    func(ctx context.Context, login string) (*domain.User, error)
 	createOrderFunc       func(ctx context.Context, order *domain.Order, userID int64) error
 	getOrdersByUserIDFunc func(ctx context.Context, userID int64) ([]*domain.Order, error)
 	getBalanceFunc        func(ctx context.Context, userID int64) (*storage.Balance, error)
@@ -45,11 +48,11 @@ func (f *fakeStorage) GetWithdrawals(ctx context.Context, userID int64) ([]stora
 }
 
 func (f *fakeStorage) CreateUserWithBalance(ctx context.Context, user *domain.User) (int64, error) {
-	return 0, nil
+	return f.createUserFunc(ctx, user)
 }
 
 func (f *fakeStorage) GetUserByLogin(ctx context.Context, login string) (*domain.User, error) {
-	return nil, nil
+	return f.getUserByLoginFunc(ctx, login)
 }
 
 func (f *fakeStorage) CreateOrder(ctx context.Context, order *domain.Order, userID int64) error {
@@ -370,6 +373,207 @@ func TestHandler_GetWithdrawals_Empty(t *testing.T) {
 	h.getWithdrawals(rec, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+func TestHandler_Register_Success(t *testing.T) {
+	store := &fakeStorage{
+		createUserFunc: func(ctx context.Context, user *domain.User) (int64, error) {
+			assert.Equal(t, "alice", user.Login)
+			return 1, nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/register", strings.NewReader(`{"login":"alice","password":"secret123"}`),
+	)
+	rec := httptest.NewRecorder()
+
+	h.register(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotEmpty(t, rec.Header().Get("Authorization"))
+	assert.Contains(t, rec.Body.String(), "token")
+}
+
+func TestHandler_Register_DuplicateLogin(t *testing.T) {
+	store := &fakeStorage{
+		createUserFunc: func(ctx context.Context, user *domain.User) (int64, error) {
+			return 0, domain.ErrUserExists
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/register", strings.NewReader(`{"login":"alice","password":"secret123"}`),
+	)
+	rec := httptest.NewRecorder()
+
+	h.register(rec, req)
+
+	assert.Equal(t, http.StatusConflict, rec.Code)
+}
+
+func TestHandler_Register_EmptyFields(t *testing.T) {
+	store := &fakeStorage{}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/register", strings.NewReader(`{"login":"","password":""}`),
+	)
+	rec := httptest.NewRecorder()
+
+	h.register(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandler_Register_MalformedJSON(t *testing.T) {
+	store := &fakeStorage{}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(`{"login":`))
+	rec := httptest.NewRecorder()
+
+	h.register(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandler_Login_Success(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret123"), bcrypt.DefaultCost)
+	require.NoError(t, err)
+
+	store := &fakeStorage{
+		getUserByLoginFunc: func(ctx context.Context, login string) (*domain.User, error) {
+			return &domain.User{ID: 1, Login: "alice", PasswordHash: string(hash)}, nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/login", strings.NewReader(`{"login":"alice","password":"secret123"}`),
+	)
+	rec := httptest.NewRecorder()
+
+	h.login(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotEmpty(t, rec.Header().Get("Authorization"))
+}
+
+func TestHandler_Login_InvalidCredentials(t *testing.T) {
+	store := &fakeStorage{
+		getUserByLoginFunc: func(ctx context.Context, login string) (*domain.User, error) {
+			return nil, domain.ErrUserNotFound
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/login", strings.NewReader(`{"login":"alice","password":"wrong"}`),
+	)
+	rec := httptest.NewRecorder()
+
+	h.login(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestHandler_Login_EmptyFields(t *testing.T) {
+	store := &fakeStorage{}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(
+		http.MethodPost, "/api/user/login", strings.NewReader(`{"login":"","password":""}`),
+	)
+	rec := httptest.NewRecorder()
+
+	h.login(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandler_Login_MalformedJSON(t *testing.T) {
+	store := &fakeStorage{}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/user/login", strings.NewReader(`{"login":`))
+	rec := httptest.NewRecorder()
+
+	h.login(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandler_UploadOrder_InvalidContentType(t *testing.T) {
+	store := &fakeStorage{
+		createOrderFunc: func(ctx context.Context, order *domain.Order, userID int64) error {
+			t.Fatal("storage should not be called for an invalid content type")
+			return nil
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/user/orders", strings.NewReader("79927398713"))
+	req.Header.Set("Content-Type", "application/json")
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.uploadOrder(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestHandler_GetOrders_StorageError(t *testing.T) {
+	store := &fakeStorage{
+		getOrdersByUserIDFunc: func(ctx context.Context, userID int64) ([]*domain.Order, error) {
+			return nil, assert.AnError
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/orders", nil)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.getOrders(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestHandler_GetBalance_StorageError(t *testing.T) {
+	store := &fakeStorage{
+		getBalanceFunc: func(ctx context.Context, userID int64) (*storage.Balance, error) {
+			return nil, assert.AnError
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/balance", nil)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.getBalance(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestHandler_GetWithdrawals_StorageError(t *testing.T) {
+	store := &fakeStorage{
+		getWithdrawalsFunc: func(ctx context.Context, userID int64) ([]storage.Withdrawal, error) {
+			return nil, assert.AnError
+		},
+	}
+	h := newTestHandler(store)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/user/withdrawals", nil)
+	req = withUserID(req, 1)
+	rec := httptest.NewRecorder()
+
+	h.getWithdrawals(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestHandler_GetWithdrawals_NonEmpty(t *testing.T) {

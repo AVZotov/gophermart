@@ -58,8 +58,7 @@ func centsToAccrual(cents *int64) *float64 {
 	if cents == nil {
 		return nil
 	}
-	accrual := float64(*cents) / 100
-	return &accrual
+	return new(float64(*cents) / 100)
 }
 
 // maxRequestBodyBytes bounds the size of decoded request bodies to guard

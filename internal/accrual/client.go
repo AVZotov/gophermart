@@ -16,12 +16,15 @@ type orderResponse struct {
 	Accrual float64 `json:"accrual"`
 }
 
+// Client is an HTTP client for the external accrual calculation system.
 type Client struct {
 	baseURL string
 	limiter *RateLimiter
 	http    *http.Client
 }
 
+// NewClient constructs a Client targeting baseURL, sharing limiter to
+// coordinate rate-limit backpressure across all callers.
 func NewClient(baseURL string, limiter *RateLimiter) *Client {
 	return &Client{
 		baseURL: baseURL,

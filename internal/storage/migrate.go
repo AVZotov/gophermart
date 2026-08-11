@@ -10,6 +10,8 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
+// RunMigrations applies all pending goose migrations embedded in the
+// binary to the database at dsn.
 func RunMigrations(ctx context.Context, dsn string) error {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {

@@ -82,13 +82,11 @@ func run(l logger.Logger) error {
 	pool := accrual.NewPool(store, client, l)
 
 	var poolWG sync.WaitGroup
-	poolWG.Add(1)
-	go func() {
-		defer poolWG.Done()
+	poolWG.Go(func() {
 		l.Info("starting accrual polling pool")
 		pool.Run(ctx)
 		l.Info("accrual polling pool stopped")
-	}()
+	})
 
 	serverErr := make(chan error, 1)
 	go func() {
