@@ -16,17 +16,17 @@ type orderResponse struct {
 	Accrual float64 `json:"accrual"`
 }
 
-// Client is an HTTP client for the external accrual calculation system.
-type Client struct {
+// client is an HTTP client for the external accrual calculation system.
+type client struct {
 	baseURL string
 	limiter *RateLimiter
 	http    *http.Client
 }
 
-// NewClient constructs a Client targeting baseURL, sharing limiter to
+// NewClient constructs a client targeting baseURL, sharing limiter to
 // coordinate rate-limit backpressure across all callers.
-func NewClient(baseURL string, limiter *RateLimiter) *Client {
-	return &Client{
+func NewClient(baseURL string, limiter *RateLimiter) *client {
+	return &client{
 		baseURL: baseURL,
 		limiter: limiter,
 		http:    &http.Client{Timeout: 10 * time.Second},
@@ -38,7 +38,7 @@ func NewClient(baseURL string, limiter *RateLimiter) *Client {
 // accrual system (204). It returns ErrRateLimited if the accrual system
 // responded 429; the shared RateLimiter has already been paused by the
 // time this returns, so callers should treat it as expected backpressure.
-func (c *Client) GetOrderStatus(ctx context.Context, order string) (*orderResponse, error) {
+func (c *client) GetOrderStatus(ctx context.Context, order string) (*orderResponse, error) {
 	if err := c.limiter.Wait(ctx); err != nil {
 		return nil, err
 	}

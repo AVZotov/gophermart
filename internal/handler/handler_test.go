@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -393,7 +394,10 @@ func TestHandler_Register_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotEmpty(t, rec.Header().Get("Authorization"))
-	assert.Contains(t, rec.Body.String(), "token")
+
+	var resp authResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.NotEmpty(t, resp.Token)
 }
 
 func TestHandler_Register_DuplicateLogin(t *testing.T) {
@@ -460,6 +464,10 @@ func TestHandler_Login_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotEmpty(t, rec.Header().Get("Authorization"))
+
+	var resp authResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.NotEmpty(t, resp.Token)
 }
 
 func TestHandler_Login_InvalidCredentials(t *testing.T) {
