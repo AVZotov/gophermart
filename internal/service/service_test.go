@@ -93,6 +93,22 @@ func TestService_Register_DuplicateLogin(t *testing.T) {
 	assert.Empty(t, token)
 }
 
+func TestService_Register_PasswordTooLong(t *testing.T) {
+	store := &fakeStorage{
+		createUserFunc: func(ctx context.Context, user *domain.User) (int64, error) {
+			t.Fatal("storage should not be called when the password exceeds bcrypt's limit")
+			return 0, nil
+		},
+	}
+	svc := NewService(store, testSecret)
+
+	longPassword := string(make([]byte, 73))
+	token, err := svc.Register(context.Background(), "alice", longPassword)
+
+	require.ErrorIs(t, err, domain.ErrPasswordTooLong)
+	assert.Empty(t, token)
+}
+
 func TestService_Login_Success(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.DefaultCost)
 	require.NoError(t, err)

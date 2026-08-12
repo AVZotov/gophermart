@@ -148,6 +148,9 @@ func (s *PostgresStorage) GetOrdersByUserID(ctx context.Context, userID int64) (
 	return orders, nil
 }
 
+// UpdateOrderResult sets the final status (and, when PROCESSED with a
+// positive accrual, credits the balance) for orderNumber, in a single
+// transaction. It is a no-op if the order is no longer NEW or PROCESSING.
 func (s *PostgresStorage) UpdateOrderResult(
 	ctx context.Context, orderNumber string, status domain.OrderStatus, accrualCents *int64, userID int64,
 ) error {
@@ -177,6 +180,8 @@ func (s *PostgresStorage) UpdateOrderResult(
 	return tx.Commit(ctx)
 }
 
+// GetPendingOrders fetches all orders still awaiting a final accrual
+// result (status NEW or PROCESSING), for polling by the accrual worker.
 func (s *PostgresStorage) GetPendingOrders(ctx context.Context) ([]PendingOrder, error) {
 	query := `SELECT order_number, user_id FROM orders WHERE status IN ('NEW', 'PROCESSING')`
 
@@ -244,6 +249,8 @@ func (s *PostgresStorage) Debit(ctx context.Context, userID int64, orderNumber s
 	return tx.Commit(ctx)
 }
 
+// GetWithdrawals fetches all withdrawals made by userID, ordered by
+// processing time descending.
 func (s *PostgresStorage) GetWithdrawals(ctx context.Context, userID int64) ([]Withdrawal, error) {
 	query := `SELECT order_number, sum_cents, processed_at FROM withdrawals WHERE user_id = $1 ORDER BY processed_at DESC`
 	rows, err := s.pool.Query(ctx, query, userID)

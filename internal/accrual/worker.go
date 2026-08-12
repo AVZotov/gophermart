@@ -23,29 +23,32 @@ type accrualClient interface {
 	GetOrderStatus(ctx context.Context, order string) (*orderResponse, error)
 }
 
-type Pool struct {
+// pool periodically polls the accrual system for pending orders and
+// updates their status (and balance, on credit) through a fixed-size
+// worker pool.
+type pool struct {
 	store  storage.Storage
 	client accrualClient
 	logger logger.Logger
 }
 
-func NewPool(store storage.Storage, client accrualClient, l logger.Logger) *Pool {
-	return &Pool{store: store, client: client, logger: l}
+// NewPool constructs a pool that reads pending orders from store, queries
+// their status via client, and logs through l.
+func NewPool(store storage.Storage, client accrualClient, l logger.Logger) *pool {
+	return &pool{store: store, client: client, logger: l}
 }
 
 // Run starts the polling producer and worker goroutines. It blocks until
 // ctx is canceled, then waits for in-flight work to finish before
 // returning.
-func (p *Pool) Run(ctx context.Context) {
+func (p *pool) Run(ctx context.Context) {
 	jobs := make(chan storage.PendingOrder, workerCount)
 
 	var wg sync.WaitGroup
-	for i := 0; i < workerCount; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workerCount {
+		wg.Go(func() {
 			p.worker(ctx, jobs)
-		}()
+		})
 	}
 
 	p.produce(ctx, jobs)
@@ -53,7 +56,7 @@ func (p *Pool) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-func (p *Pool) produce(ctx context.Context, jobs chan<- storage.PendingOrder) {
+func (p *pool) produce(ctx context.Context, jobs chan<- storage.PendingOrder) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
@@ -78,7 +81,7 @@ func (p *Pool) produce(ctx context.Context, jobs chan<- storage.PendingOrder) {
 	}
 }
 
-func (p *Pool) worker(ctx context.Context, jobs <-chan storage.PendingOrder) {
+func (p *pool) worker(ctx context.Context, jobs <-chan storage.PendingOrder) {
 	for {
 		select {
 		case job, ok := <-jobs:
@@ -92,7 +95,7 @@ func (p *Pool) worker(ctx context.Context, jobs <-chan storage.PendingOrder) {
 	}
 }
 
-func (p *Pool) process(ctx context.Context, job storage.PendingOrder) {
+func (p *pool) process(ctx context.Context, job storage.PendingOrder) {
 	result, err := p.client.GetOrderStatus(ctx, job.Number)
 	if err != nil {
 		if errors.Is(err, ErrRateLimited) {

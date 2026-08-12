@@ -381,3 +381,56 @@ func TestPostgresStorage_Debit_ConcurrentRace(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, withdrawals, 1)
 }
+
+// TestPostgresStorage_GetPendingOrders_ExcludesFinalStatuses verifies the
+// query backing the accrual polling loop only returns NEW/PROCESSING
+// orders, never PROCESSED/INVALID ones (the loop would otherwise poll
+// finalized orders forever).
+func TestPostgresStorage_GetPendingOrders_ExcludesFinalStatuses(t *testing.T) {
+	store := setupStorage(t)
+	ctx := context.Background()
+
+	userID, err := store.CreateUserWithBalance(ctx, &domain.User{Login: "peggy", PasswordHash: "hash"})
+	require.NoError(t, err)
+
+	newOrder, err := domain.NewOrder("79927398713")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, newOrder, userID))
+
+	processingOrder, err := domain.NewOrder("12345678903")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, processingOrder, userID))
+	require.NoError(t, store.UpdateOrderResult(ctx, processingOrder.Number, domain.OrderStatusProcessing, nil, userID))
+
+	processedOrder, err := domain.NewOrder("346436439")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, processedOrder, userID))
+	accrual := int64(100)
+	require.NoError(t, store.UpdateOrderResult(ctx, processedOrder.Number, domain.OrderStatusProcessed, &accrual, userID))
+
+	invalidOrder, err := domain.NewOrder("4561261212345467")
+	require.NoError(t, err)
+	require.NoError(t, store.CreateOrder(ctx, invalidOrder, userID))
+	require.NoError(t, store.UpdateOrderResult(ctx, invalidOrder.Number, domain.OrderStatusInvalid, nil, userID))
+
+	pending, err := store.GetPendingOrders(ctx)
+
+	require.NoError(t, err)
+	numbers := make([]string, len(pending))
+	for i, o := range pending {
+		numbers[i] = o.Number
+	}
+	require.ElementsMatch(t, []string{newOrder.Number, processingOrder.Number}, numbers)
+}
+
+// TestPostgresStorage_New_PingFailure verifies New surfaces a connectivity
+// error (and closes the pool it created) when the database is unreachable,
+// rather than returning a storage that will fail on first use.
+func TestPostgresStorage_New_PingFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := storage.New(ctx, "postgresql://postgres:postgres@localhost:1/nonexistent?sslmode=disable")
+
+	require.Error(t, err)
+}

@@ -32,6 +32,10 @@ func (w *responseCompressedWriter) Write(b []byte) (int, error) {
 	return w.gw.Write(b)
 }
 
+// CompressMiddleware returns HTTP middleware that transparently
+// decompresses a gzip-encoded request body (when Content-Encoding: gzip
+// is set) and compresses the response body with gzip when the client
+// advertises support via Accept-Encoding: gzip.
 func CompressMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(
